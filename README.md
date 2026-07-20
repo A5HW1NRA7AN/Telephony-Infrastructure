@@ -9,15 +9,13 @@ Telephony-Infrastructure/
 ├── README.md
 ├── freeswitch-ec2/             # Standalone EC2 Deployment
 │   └── terraform/              # Terraform scripts (VMs automatically configured with Docker)
-├── freeswitch-kubernetes/      # Kubernetes-based Deployments (Missed Call & IVR)
-│   ├── terraform/              # Terraform scripts for provisioning cluster VMs
-│   └── kubespray/              # Ansible configurations for K8s bootstrapping
-└── jenkins/                    # CI/CD Infrastructure
-    ├── Dockerfile              # Dockerized Jenkins server
-    ├── casc.yaml               # Jenkins Configuration-as-Code settings
-    ├── docker-compose.yml      # Docker compose configuration to run Jenkins
-    └── plugins.txt             # Required Jenkins plugins list
+└── freeswitch-kubernetes/      # Kubernetes-based Deployments (Missed Call & IVR)
+    ├── terraform/              # Terraform scripts for provisioning cluster VMs
+    └── kubespray/              # Ansible configurations for K8s bootstrapping
 ```
+
+> CI/CD (Jenkins) has moved to the standalone **Jenkins** repository. It is a shared,
+> multi-project service and no longer lives in this repository.
 
 ---
 
@@ -64,14 +62,12 @@ Once the cluster is bootstrapped, deployments are managed by Helm charts from th
 
 ---
 
-### 3. Jenkins CI/CD Setup (`jenkins/`)
+### 3. Jenkins CI/CD
 
-The `jenkins/` directory contains configuration files for running a Dockerized Jenkins instance with Jenkins Configuration-as-Code (JCasC).
-
-To run Jenkins:
-1. Copy the `.env.example` from the Jenkins setup directory to `.env` and fill in your AWS credentials.
-2. Run `docker compose up -d --build` inside the `jenkins/` folder.
-3. Access the Jenkins dashboard at `http://localhost:8080` (or server port). Pipelines for the Telephony project branches will automatically load.
+Jenkins is now a shared, multi-project service maintained in the standalone **Jenkins**
+repository (running on EC2 at `http://18.181.56.52:8080`). The Telephony pipelines
+(`telephony-ec2`, `telephony-missed-call`, `telephony-ivr`) are defined there. See that
+repository's README for setup and onboarding.
 
 ---
 
