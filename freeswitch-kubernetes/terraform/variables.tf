@@ -62,3 +62,15 @@ variable "allowed_k8s_api_cidrs" {
   type        = list(string)
   default     = ["0.0.0.0/0"] # Can be overridden in tfvars to restrict access securely
 }
+
+variable "ecr_read_role_name" {
+  description = "Name of the IAM role/instance profile granting the FreeSWITCH host read access to ECR."
+  type        = string
+  default     = "EC2-ECR-Read-Role"
+}
+
+variable "create_ecr_read_role" {
+  description = "Create the ECR read role and instance profile. Leave false when the role already exists out-of-band (the live stacks); set true for a from-scratch apply in a fresh account."
+  type        = bool
+  default     = false
+}

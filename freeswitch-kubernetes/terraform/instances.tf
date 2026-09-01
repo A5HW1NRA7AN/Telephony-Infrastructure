@@ -41,7 +41,7 @@ resource "aws_instance" "freeswitch" {
   ami                  = data.aws_ami.ubuntu_24_04.id
   instance_type        = var.instance_type
   key_name             = aws_key_pair.freeswitch_key_pair.key_name
-  iam_instance_profile = "EC2-ECR-Read-Role"
+  iam_instance_profile = local.ecr_instance_profile_name
 
   subnet_id              = module.vpc.private_subnets[0]
   private_ip             = "10.0.1.143"

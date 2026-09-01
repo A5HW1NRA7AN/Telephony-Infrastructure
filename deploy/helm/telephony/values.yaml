@@ -1,0 +1,111 @@
+# Base values shared by every deployment variant.
+#
+# Do not deploy with this file alone -- always layer a variant file on top:
+#   helm upgrade --install telephony ./deploy/helm/telephony \
+#     -f ./deploy/helm/telephony/values.yaml \
+#     -f ./deploy/helm/telephony/values-ivr.yaml
+#
+# Secrets (postgres.password, pgadmin.password, freeswitch.eslPassword) are
+# intentionally empty here. They are injected at deploy time from Jenkins
+# credentials; the templates use `required` so a missing value fails the
+# release rather than silently deploying a default.
+
+global:
+  registry: "379220350808.dkr.ecr.ap-northeast-1.amazonaws.com"
+  imagePullSecrets:
+    - regcred
+  # Set true for on-premise clusters with no cloud load balancer (enables MetalLB).
+  onPremise: false
+
+leadService:
+  replicaCount: 2
+  image:
+    # repository is set per variant -- see values-missedcall.yaml / values-ivr.yaml
+    repository: ""
+    tag: "latest"
+    pullPolicy: "Always"
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1"
+      memory: "512Mi"
+  dbUrl: "jdbc:postgresql://postgres-service:5432/lead_db"
+  leadContext: "public,from-missed-call"
+  serviceType: "ClusterIP"
+  # Only applied when serviceType is NodePort.
+  nodePort: 30080
+  ingress:
+    enabled: false
+    host: "lead-service.local"
+    authSecretName: "lead-service-basic-auth"
+    whitelistSourceRange: ""
+
+eventPublisher:
+  replicaCount: 2
+  image:
+    repository: ""
+    tag: "latest"
+    pullPolicy: "Always"
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1"
+      memory: "512Mi"
+  # Must be the Service name (lead-service-service), not the Deployment name
+  # (lead-service). Getting this wrong silently drops every call event.
+  leadServiceUrl: "http://lead-service-service:8080"
+  maxRetries: 3
+
+freeswitch:
+  replicaCount: 1
+  image:
+    repository: ""
+    tag: "latest"
+    pullPolicy: "Always"
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+  # Public address FreeSWITCH advertises in SDP (ext-sip-ip / ext-rtp-ip).
+  # Must be the proxy Elastic IP that terminates Twilio SIP/RTP for the target
+  # stack -- see `terraform -chdir=freeswitch-kubernetes/terraform output proxy_public_ip`.
+  externalIp: "18.177.63.129"
+  # Injected at deploy time from the Jenkins `freeswitch-esl-password` credential.
+  eslPassword: ""
+  # Host:port the dialplan connects its outbound ESL socket to. Leave empty to
+  # derive it from the release namespace as
+  # event-publisher-service.<namespace>.svc.cluster.local:8084
+  eventPublisherTarget: ""
+
+postgres:
+  replicaCount: 1
+  image: "postgres:16-alpine"
+  database: "lead_db"
+  user: "lead_user"
+  password: ""
+  storageSize: "10Gi"
+
+pgadmin:
+  replicaCount: 1
+  image: "dpage/pgadmin4:latest"
+  email: "admin@admin.com"
+  password: ""
+  nodePort: 30050
+
+leadRegistry:
+  # NOTE: this ELB is in us-west-1 while the rest of the stack is ap-northeast-1.
+  # Carried over verbatim from the previous chart -- confirm before changing.
+  url: "http://aa21eaac375b4493ca4a6431d5a180a6-33565e963dc9b6f8.elb.us-west-1.amazonaws.com/leads/v1/initiate"
+  apiKeyHeader: ""
+  apiKeyValue: ""
+
+metallb:
+  enabled: true
+  ipRange: "10.0.102.200-10.0.102.250"

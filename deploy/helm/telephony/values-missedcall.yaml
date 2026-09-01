@@ -1,0 +1,21 @@
+# Missed-call campaign variant (Kubernetes).
+#
+# Application source: Telephony-Service branch `freeswitch`
+# Call flow: answer -> play greeting -> ESL socket -> hangup (no IVR menu)
+#
+# Layer on top of values.yaml:
+#   helm upgrade --install telephony ./deploy/helm/telephony \
+#     -f ./deploy/helm/telephony/values.yaml \
+#     -f ./deploy/helm/telephony/values-missedcall.yaml
+
+leadService:
+  image:
+    repository: "freeswitch-lead-service"
+
+eventPublisher:
+  image:
+    repository: "freeswitch-event-publisher"
+
+freeswitch:
+  image:
+    repository: "freeswitch-freeswitch"

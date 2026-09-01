@@ -1,0 +1,6 @@
+apiVersion: v2
+name: telephony
+description: FreeSWITCH telephony lead-generation stack (FreeSWITCH, event-publisher, lead-service, PostgreSQL, pgAdmin)
+type: application
+version: 2.0.0
+appVersion: "1.0.0"

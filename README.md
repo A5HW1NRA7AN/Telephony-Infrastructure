@@ -1,21 +1,69 @@
 # Telephony-Infrastructure
 
-This repository manages AWS cloud resources, Kubernetes cluster configurations, and Jenkins setups for the Telephony project. It is structured to support multiple styles of deployment.
+Everything needed to provision and deploy the FreeSWITCH telephony platform:
+AWS infrastructure, Kubernetes bootstrapping, the Helm chart, the EC2 Compose
+topology, and the Jenkins pipelines.
+
+The companion repository **Telephony-Service** holds application source only —
+the two Spring Boot services and the FreeSWITCH image with its call flow. It
+contains no deployment configuration and knows nothing about AWS accounts,
+clusters, registries or credentials. Everything about *how* and *where* the
+system runs is here.
 
 ## Repository Structure
 
 ```
 Telephony-Infrastructure/
-├── README.md
-├── freeswitch-ec2/             # Standalone EC2 Deployment
-│   └── terraform/              # Terraform scripts (VMs automatically configured with Docker)
-└── freeswitch-kubernetes/      # Kubernetes-based Deployments (Missed Call & IVR)
-    ├── terraform/              # Terraform scripts for provisioning cluster VMs
-    └── kubespray/              # Ansible configurations for K8s bootstrapping
+├── deploy/
+│   ├── compose/                # docker-compose.yml for the standalone EC2 target
+│   └── helm/telephony/         # Helm chart for the Kubernetes targets
+│       ├── values.yaml             # shared base (no image names, no secrets)
+│       ├── values-missedcall.yaml  # missed-call variant
+│       └── values-ivr.yaml         # multilingual IVR variant
+├── jenkins/
+│   ├── Jenkinsfile-ec2         # build + deploy to standalone EC2
+│   └── Jenkinsfile-k8s         # build + deploy to Kubernetes (both variants)
+├── docs/setup_guide.md         # first-time setup: ECR, credentials, Jenkins jobs
+├── freeswitch-ec2/
+│   └── terraform/              # EC2 stack (VMs pre-configured with Docker)
+└── freeswitch-kubernetes/
+    ├── terraform/              # Kubernetes stack (bare VMs for Kubespray)
+    └── kubespray/              # Kubespray bootstrap wrappers
 ```
 
-> CI/CD (Jenkins) has moved to the standalone **Jenkins** repository. It is a shared,
-> multi-project service and no longer lives in this repository.
+> The Jenkins **server** (image, JCasC, its own Terraform) lives in the standalone
+> **Jenkins** repository — it is a shared, multi-project service. The telephony
+> **pipelines** live here, in `jenkins/`, and that repo's jobs point at them.
+
+## How a deployment is selected
+
+There are three deployment targets, and each maps to one Jenkins job. The job
+name is what selects the variant — the pipelines are not pinned to any
+application branch.
+
+| Jenkins job | Pipeline | App branch built | Chart values |
+|---|---|---|---|
+| `telephony-ec2` | `jenkins/Jenkinsfile-ec2` | `freeswitch` | — (Docker Compose) |
+| `telephony-missed-call` | `jenkins/Jenkinsfile-k8s` | `freeswitch` | `values-missedcall.yaml` |
+| `telephony-ivr` | `jenkins/Jenkinsfile-k8s` | `freeswitch-ivr` | `values-ivr.yaml` |
+
+Image repository names are read out of the variant values file by the pipeline,
+so the images that get pushed are by construction the ones the chart pulls.
+
+## The FreeSWITCH image contract
+
+The FreeSWITCH configuration, dialplan and audio prompts are baked into the
+image, built from `freeswitch/` in the application repo. This repository never
+contains call-flow content. Three environment variables bridge the two, read by
+the image at start-up via `X-PRE-PROCESS env-set`:
+
+| Variable | Supplied by | Meaning |
+|---|---|---|
+| `EXTERNAL_IP` | `freeswitch.externalIp` (Helm) / `EXTERNAL_IP` (compose) | Public address advertised in SDP — the proxy Elastic IP |
+| `FREESWITCH_ESL_PASSWORD` | Jenkins credential `freeswitch-esl-password` | Event Socket password |
+| `EVENT_PUBLISHER_TARGET` | derived from the release namespace (Helm) / defaults to `127.0.0.1:8084` (compose) | Where the dialplan opens its outbound ESL socket |
+
+That indirection is why the same image runs unchanged on both targets.
 
 ---
 
@@ -33,7 +81,7 @@ terraform plan
 terraform apply
 ```
 
-This will output the public and private IP addresses and generate the private key file `freeswitch-key.pem` locally. The Jenkins pipeline on the `freeswitch` branch in the Telephony repository will use these parameters to build and deploy the containers to the private instance.
+This outputs the public and private IP addresses and writes the private key file `freeswitch-key.pem` locally. Feed `bastion_public_ip`, `freeswitch_private_ip` and `proxy_public_ip` into the `telephony-ec2` job's `BASTION_IP`, `PRIVATE_IP` and `EXTERNAL_IP` parameters; the pipeline then builds the images and brings the stack up on the private instance with `deploy/compose/docker-compose.yml`.
 
 ---
 
@@ -58,7 +106,7 @@ chmod +x freeswitch-kubernetes/kubespray/deploy_kubespray_wsl.sh
 ./freeswitch-kubernetes/kubespray/deploy_kubespray_wsl.sh
 ```
 
-Once the cluster is bootstrapped, deployments are managed by Helm charts from the `freeswitch-kubernetes` and `freeswitch-ivr-kubernetes` branches in the Telephony repository.
+Once the cluster is bootstrapped, deployments are managed by the Helm chart in `deploy/helm/telephony/`, driven by the `telephony-missed-call` and `telephony-ivr` Jenkins jobs. Set `freeswitch.externalIp` to this stack's `proxy_public_ip` — FreeSWITCH advertises it for RTP, so a stale value breaks audio.
 
 ---
 
@@ -74,7 +122,8 @@ repository's README for setup and onboarding.
 ## ECR Registry Authentication
 
 - **EC2 Standalone Environment**: The private FreeSWITCH instance is launched with the IAM instance profile `EC2-ECR-Read-Role` which automatically logs the Docker daemon into Amazon ECR.
-- **Kubernetes Environment**: The Kubelet pulls private ECR images using a Kubernetes Image Pull Secret named `regcred`. This secret is automatically refreshed and updated in the default namespace during every Jenkins deployment via the pipeline (`Jenkinsfile`), eliminating the need to manage it manually.
+- **Kubernetes Environment**: The Kubelet pulls private ECR images using an image pull secret named `regcred`, refreshed by `jenkins/Jenkinsfile-k8s` on every deployment, so it never has to be managed by hand.
+- The `EC2-ECR-Read-Role` role is **not** created by Terraform by default, because it already exists out-of-band. For a from-scratch apply in a fresh account set `create_ecr_read_role = true`; to adopt the existing one, `terraform import` it (see `iam.tf`).
 
 ---
 

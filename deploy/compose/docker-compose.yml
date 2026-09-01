@@ -1,0 +1,107 @@
+# Standalone EC2 runtime topology for the telephony stack.
+#
+# This file is copied to the private FreeSWITCH host by jenkins/Jenkinsfile-ec2
+# and run there with `docker compose pull && docker compose up -d`. It is
+# pull-only: images are built from the Telephony-Service repo by the pipeline
+# and pushed to ECR, so there are no `build:` stanzas here.
+#
+# The FreeSWITCH configuration and dialplan are baked into the FreeSWITCH image
+# (built from Telephony-Service `freeswitch/`). This file only supplies the
+# environment-specific values that config reads via X-PRE-PROCESS env-set.
+#
+# Required environment (exported by the pipeline before invoking compose):
+#   ECR_REGISTRY, ECR_REPOSITORY_LEAD_SERVICE, ECR_REPOSITORY_EVENT_PUBLISHER,
+#   ECR_REPOSITORY_FREESWITCH, IMAGE_TAG,
+#   POSTGRES_PASSWORD, PGADMIN_PASSWORD, FREESWITCH_ESL_PASSWORD, EXTERNAL_IP
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: telephony-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-lead_db}
+      POSTGRES_USER: ${POSTGRES_USER:-lead_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - telephony-net
+    restart: always
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: telephony-pgadmin
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@admin.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?PGADMIN_PASSWORD is required}
+      PGADMIN_LISTEN_PORT: 80
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    networks:
+      - telephony-net
+    depends_on:
+      - postgres
+    restart: always
+
+  event-publisher:
+    image: ${ECR_REGISTRY}/${ECR_REPOSITORY_EVENT_PUBLISHER}:${IMAGE_TAG:-latest}
+    container_name: telephony-event-publisher
+    ports:
+      - "8084:8084" # ESL outbound socket -- FreeSWITCH dials in here
+      - "8081:8080" # Management/actuator HTTP port
+    environment:
+      LEAD_SERVICE_URL: http://lead-service:8080
+      LEAD_SERVICE_MAX_RETRIES: 3
+    networks:
+      - telephony-net
+    depends_on:
+      - lead-service
+    restart: always
+
+  lead-service:
+    image: ${ECR_REGISTRY}/${ECR_REPOSITORY_LEAD_SERVICE}:${IMAGE_TAG:-latest}
+    container_name: telephony-lead-service
+    ports:
+      - "8080:8080" # Exposed for the Nginx proxy on the public proxy host
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-lead_db}
+      DB_USER: ${POSTGRES_USER:-lead_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      LEAD_CONTEXT: ${LEAD_CONTEXT:-public,from-missed-call}
+      LEAD_REGISTRY_URL: ${LEAD_REGISTRY_URL}
+      LEAD_REGISTRY_API_KEY_HEADER: ${LEAD_REGISTRY_API_KEY_HEADER}
+      LEAD_REGISTRY_API_KEY_VALUE: ${LEAD_REGISTRY_API_KEY_VALUE}
+    networks:
+      - telephony-net
+    depends_on:
+      - postgres
+    restart: always
+
+  freeswitch:
+    image: ${ECR_REGISTRY}/${ECR_REPOSITORY_FREESWITCH}:${IMAGE_TAG:-latest}
+    container_name: telephony-freeswitch
+    # Host networking: SIP/RTP arrive by iptables DNAT from the proxy host, and
+    # the dialplan reaches event-publisher on the published 8084 port.
+    network_mode: "host"
+    environment:
+      - EXTERNAL_IP=${EXTERNAL_IP:?EXTERNAL_IP is required (proxy Elastic IP)}
+      - FREESWITCH_ESL_PASSWORD=${FREESWITCH_ESL_PASSWORD:?FREESWITCH_ESL_PASSWORD is required}
+      - EVENT_PUBLISHER_TARGET=${EVENT_PUBLISHER_TARGET:-127.0.0.1:8084}
+    healthcheck:
+      test: ["CMD-SHELL", "fs_cli -p $$FREESWITCH_ESL_PASSWORD -x status | grep -q ^UP || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: always
+
+volumes:
+  postgres_data:
+  pgadmin_data:
+
+networks:
+  telephony-net:
+    driver: bridge

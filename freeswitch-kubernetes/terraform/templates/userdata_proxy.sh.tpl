@@ -33,7 +33,10 @@ iptables -t nat -A POSTROUTING -j MASQUERADE
 netfilter-persistent save
 
 # Configure Nginx Reverse Proxy
-cat > /etc/nginx/sites-available/default <<EOF
+# Quoted heredoc: the shell performs no expansion inside, so nginx variables
+# ($host, $remote_addr, ...) survive verbatim. The backend address is supplied
+# by Terraform interpolation, which runs before the script ever reaches the host.
+cat > /etc/nginx/sites-available/default <<'NGINXCONF'
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
@@ -41,24 +44,24 @@ server {
     server_name _;
 
     location /pgadmin/ {
-        proxy_pass http://\$PRIVATE_FS_IP:5050/;
-        proxy_set_header Host \$\$host;
-        proxy_set_header Host \$\$http_host;
-        proxy_set_header X-Real-IP \$\$remote_addr;
-        proxy_set_header X-Forwarded-For \$\$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$\$scheme;
+        proxy_pass http://${private_fs_ip}:5050/;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Script-Name /pgadmin;
         proxy_redirect off;
     }
 
     location /leads/ {
-        proxy_pass http://\$PRIVATE_FS_IP:8080/;
-        proxy_set_header Host \$\$host;
-        proxy_set_header X-Real-IP \$\$remote_addr;
-        proxy_set_header X-Forwarded-For \$\$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$\$scheme;
+        proxy_pass http://${private_fs_ip}:8080/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
-EOF
+NGINXCONF
 
+nginx -t
 systemctl restart nginx

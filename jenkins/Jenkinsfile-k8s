@@ -1,0 +1,233 @@
+// Kubernetes deployment pipeline for the telephony stack.
+//
+// This Jenkinsfile lives in Telephony-Infrastructure. The job checks this repo
+// out via `checkout scm`, then checks out the application repo at APP_BRANCH
+// into ./app to build the images.
+//
+// One pipeline serves both Kubernetes variants. The variant is derived from
+// the job name (see the VARIANTS map in the 'Resolve variant' stage):
+//   telephony-missed-call -> branch freeswitch      values-missedcall.yaml
+//   telephony-ivr         -> branch freeswitch-ivr  values-ivr.yaml
+// The APP_BRANCH / VALUES_FILE parameters override that for ad-hoc builds.
+//
+// Image repository names are read from the values file rather than duplicated
+// here. That is deliberate: the previous split-brain (pipeline pushing
+// `-ivr` repos while the chart pulled unsuffixed ones) meant IVR deploys
+// silently ran missed-call images.
+
+pipeline {
+    agent any
+
+    // Variant defaults are deliberately blank: a declarative `parameters` block
+    // rewrites the job's parameter definitions after the first build, so any
+    // default set here would override what the Job DSL seeded and every job
+    // would drift to the same variant. The variant is derived from the job
+    // name instead (same approach as the OAS pipelines), and these parameters
+    // exist only as a manual override.
+    parameters {
+        string(name: 'APP_BRANCH',   defaultValue: '',
+               description: 'Telephony-Service branch to build (blank = derive from job name)')
+        string(name: 'VALUES_FILE',  defaultValue: '',
+               description: 'Variant values file under deploy/helm/telephony/ (blank = derive from job name)')
+        string(name: 'APP_REPO_URL', defaultValue: '',
+               description: 'Telephony-Service git URL (blank uses TELEPHONY_REPO_URL from the Jenkins environment)')
+        string(name: 'RELEASE_NAME', defaultValue: 'telephony',
+               description: 'Helm release name')
+        string(name: 'NAMESPACE',    defaultValue: 'default',
+               description: 'Kubernetes namespace')
+    }
+
+    environment {
+        AWS_REGION     = 'ap-northeast-1'
+        AWS_ACCOUNT_ID = '379220350808'
+        ECR_REGISTRY   = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+        CHART_DIR = 'deploy/helm/telephony'
+
+        AWS_CREDENTIALS_ID = 'aws-credentials'
+        KUBECONFIG_CRED_ID = 'kubeconfig'
+        GIT_CREDENTIALS_ID = 'github-credentials'
+
+        KUBECTL = '/usr/local/bin/kubectl'
+    }
+
+    stages {
+        stage('Checkout infrastructure') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Resolve variant') {
+            steps {
+                script {
+                    // job name -> [application branch, chart values file]
+                    def VARIANTS = [
+                        'telephony-ivr'        : ['freeswitch-ivr', 'values-ivr.yaml'],
+                        'telephony-missed-call': ['freeswitch',     'values-missedcall.yaml'],
+                    ]
+                    def jobName = env.JOB_NAME.tokenize('/').last()
+                    def variant = VARIANTS[jobName]
+
+                    env.APP_BRANCH  = params.APP_BRANCH?.trim()  ?: variant?.get(0)
+                    env.VALUES_FILE = params.VALUES_FILE?.trim() ?: variant?.get(1)
+
+                    if (!env.APP_BRANCH || !env.VALUES_FILE) {
+                        error """Cannot resolve the deployment variant.
+Job '${jobName}' is not one of ${VARIANTS.keySet()}, and APP_BRANCH / VALUES_FILE were not supplied.
+Either rename the job, add it to the VARIANTS map in jenkins/Jenkinsfile-k8s, or set both parameters."""
+                    }
+                    echo "Variant: branch=${env.APP_BRANCH}  values=${env.VALUES_FILE}"
+                }
+            }
+        }
+
+        stage('Checkout application') {
+            steps {
+                script {
+                    def repoUrl = params.APP_REPO_URL?.trim() ?: env.TELEPHONY_REPO_URL
+                    if (!repoUrl) {
+                        error 'No application repository URL. Set the APP_REPO_URL parameter or the TELEPHONY_REPO_URL environment variable.'
+                    }
+                    echo "Building ${env.APP_BRANCH} from ${repoUrl}"
+                    dir('app') {
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: "*/${env.APP_BRANCH}"]],
+                            userRemoteConfigs: [[url: repoUrl, credentialsId: env.GIT_CREDENTIALS_ID]]
+                        ])
+                    }
+                }
+            }
+        }
+
+        stage('Resolve image names') {
+            steps {
+                script {
+                    def valuesPath = "${env.CHART_DIR}/${env.VALUES_FILE}"
+                    if (!fileExists(valuesPath)) {
+                        error "Values file not found: ${valuesPath}"
+                    }
+                    def vals = readYaml file: valuesPath
+
+                    env.LEAD_SERVICE_REPO    = vals?.leadService?.image?.repository
+                    env.EVENT_PUBLISHER_REPO = vals?.eventPublisher?.image?.repository
+                    env.FREESWITCH_REPO      = vals?.freeswitch?.image?.repository
+
+                    if (!env.LEAD_SERVICE_REPO || !env.EVENT_PUBLISHER_REPO || !env.FREESWITCH_REPO) {
+                        error "${valuesPath} must define image.repository for leadService, eventPublisher and freeswitch"
+                    }
+                    echo """Image repositories (from ${env.VALUES_FILE}):
+  lead-service    : ${env.LEAD_SERVICE_REPO}
+  event-publisher : ${env.EVENT_PUBLISHER_REPO}
+  freeswitch      : ${env.FREESWITCH_REPO}"""
+                }
+            }
+        }
+
+        stage('Build Java artifacts') {
+            steps {
+                sh 'mvn -B clean package -DskipTests -f app/service/lead-service/pom.xml'
+                sh 'mvn -B clean package -DskipTests -f app/service/event-publisher/pom.xml'
+            }
+        }
+
+        stage('Docker build') {
+            steps {
+                sh """
+                    docker build -t ${ECR_REGISTRY}/${LEAD_SERVICE_REPO}:${BUILD_NUMBER} \
+                                 -t ${ECR_REGISTRY}/${LEAD_SERVICE_REPO}:latest      ./app/service/lead-service
+                    docker build -t ${ECR_REGISTRY}/${EVENT_PUBLISHER_REPO}:${BUILD_NUMBER} \
+                                 -t ${ECR_REGISTRY}/${EVENT_PUBLISHER_REPO}:latest   ./app/service/event-publisher
+                    docker build -t ${ECR_REGISTRY}/${FREESWITCH_REPO}:${BUILD_NUMBER} \
+                                 -t ${ECR_REGISTRY}/${FREESWITCH_REPO}:latest        ./app/freeswitch
+                """
+            }
+        }
+
+        stage('ECR push') {
+            steps {
+                withCredentials([[
+                    $class: 'AmazonWebServicesCredentialsBinding',
+                    credentialsId: env.AWS_CREDENTIALS_ID,
+                    accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                    secretKeyVariable: 'AWS_SECRET_ACCESS_KEY'
+                ]]) {
+                    sh """
+                        aws ecr get-login-password --region ${AWS_REGION} \
+                          | docker login --username AWS --password-stdin ${ECR_REGISTRY}
+
+                        for repo in ${LEAD_SERVICE_REPO} ${EVENT_PUBLISHER_REPO} ${FREESWITCH_REPO}; do
+                            docker push ${ECR_REGISTRY}/\$repo:${BUILD_NUMBER}
+                            docker push ${ECR_REGISTRY}/\$repo:latest
+                        done
+                    """
+                }
+            }
+        }
+
+        stage('Deploy to Kubernetes') {
+            steps {
+                withCredentials([
+                    file(credentialsId: env.KUBECONFIG_CRED_ID, variable: 'KUBECONFIG'),
+                    [$class: 'AmazonWebServicesCredentialsBinding',
+                     credentialsId: env.AWS_CREDENTIALS_ID,
+                     accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                     secretKeyVariable: 'AWS_SECRET_ACCESS_KEY'],
+                    string(credentialsId: 'postgres-password',        variable: 'PG_PASS'),
+                    string(credentialsId: 'pgadmin-password',         variable: 'PGA_PASS'),
+                    string(credentialsId: 'freeswitch-esl-password',  variable: 'ESL_PASS')
+                ]) {
+                    // Secrets go through a values file rather than --set so they
+                    // never appear in the process table or the build log.
+                    writeFile file: 'secrets.values.yaml', text: """postgres:
+  password: "${PG_PASS}"
+pgadmin:
+  password: "${PGA_PASS}"
+freeswitch:
+  eslPassword: "${ESL_PASS}"
+"""
+                    sh """
+                        echo '==> Refreshing ECR image-pull secret (regcred)...'
+                        ECR_PASSWORD=\$(aws ecr get-login-password --region ${AWS_REGION})
+                        ${KUBECTL} --kubeconfig "\${KUBECONFIG}" -n ${params.NAMESPACE} \
+                            delete secret regcred --ignore-not-found
+                        ${KUBECTL} --kubeconfig "\${KUBECONFIG}" -n ${params.NAMESPACE} \
+                            create secret docker-registry regcred \
+                            --docker-server=${ECR_REGISTRY} \
+                            --docker-username=AWS \
+                            --docker-password="\${ECR_PASSWORD}"
+
+                        echo '==> Deploying via Helm...'
+                        helm upgrade --install ${params.RELEASE_NAME} ./${CHART_DIR} \
+                            --namespace ${params.NAMESPACE} \
+                            -f ./${CHART_DIR}/values.yaml \
+                            -f ./${CHART_DIR}/${VALUES_FILE} \
+                            -f secrets.values.yaml \
+                            --set leadService.image.tag=${BUILD_NUMBER} \
+                            --set eventPublisher.image.tag=${BUILD_NUMBER} \
+                            --set freeswitch.image.tag=${BUILD_NUMBER} \
+                            --kubeconfig "\${KUBECONFIG}" \
+                            --wait --timeout 10m
+                    """
+                }
+            }
+            post {
+                always {
+                    sh 'rm -f secrets.values.yaml'
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh '''
+                for repo in "$LEAD_SERVICE_REPO" "$EVENT_PUBLISHER_REPO" "$FREESWITCH_REPO"; do
+                    [ -n "$repo" ] && docker rmi "$ECR_REGISTRY/$repo:$BUILD_NUMBER" || true
+                done
+                true
+            '''
+        }
+    }
+}

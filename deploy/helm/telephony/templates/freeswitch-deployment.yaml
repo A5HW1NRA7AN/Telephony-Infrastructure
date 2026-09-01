@@ -1,0 +1,68 @@
+{{- $eslTarget := .Values.freeswitch.eventPublisherTarget | default (printf "event-publisher-service.%s.svc.cluster.local:8084" .Release.Namespace) -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: freeswitch
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: freeswitch
+spec:
+  replicas: {{ .Values.freeswitch.replicaCount }}
+  # hostNetwork binds 5060 on the node, so a RollingUpdate would deadlock the
+  # new pod against the old one. Recreate is mandatory here.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: freeswitch
+  template:
+    metadata:
+      labels:
+        app: freeswitch
+      annotations:
+        # Restart the pod when the ESL password changes.
+        checksum/secret: {{ include (print $.Template.BasePath "/freeswitch-secret.yaml") . | sha256sum }}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- if .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range .Values.global.imagePullSecrets }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      containers:
+      - name: freeswitch
+        image: "{{ .Values.global.registry }}/{{ required "freeswitch.image.repository is required -- layer a values-<variant>.yaml on top of values.yaml" .Values.freeswitch.image.repository }}:{{ .Values.freeswitch.image.tag }}"
+        imagePullPolicy: {{ .Values.freeswitch.image.pullPolicy }}
+        securityContext:
+          capabilities:
+            add:
+            - NET_ADMIN
+            - SYS_NICE
+            - SYS_RAWIO
+        # The FreeSWITCH configuration and dialplan are baked into the image,
+        # built from the Telephony-Service repo. This chart only supplies the
+        # environment-specific values the config reads via X-PRE-PROCESS env-set.
+        env:
+        - name: EXTERNAL_IP
+          value: {{ required "freeswitch.externalIp is required (proxy Elastic IP)" .Values.freeswitch.externalIp | quote }}
+        - name: EVENT_PUBLISHER_TARGET
+          value: {{ $eslTarget | quote }}
+        - name: FREESWITCH_ESL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: freeswitch-secret
+              key: esl-password
+        ports:
+        - name: sip-udp
+          containerPort: 5060
+          protocol: UDP
+        - name: sip-tcp
+          containerPort: 5060
+          protocol: TCP
+        - name: esl
+          containerPort: 8021
+          protocol: TCP
+        resources:
+          {{- toYaml .Values.freeswitch.resources | nindent 10 }}

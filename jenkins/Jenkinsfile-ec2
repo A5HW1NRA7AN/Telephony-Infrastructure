@@ -1,0 +1,186 @@
+// Standalone EC2 (Docker Compose) deployment pipeline for the telephony stack.
+//
+// This Jenkinsfile lives in Telephony-Infrastructure. The job checks this repo
+// out via `checkout scm`, then checks out the application repo at APP_BRANCH
+// into ./app to build the images.
+//
+// The private FreeSWITCH host has no public address, so every remote command
+// is tunnelled through the bastion with ssh -J (ProxyJump). The previous
+// pipeline copied the Jenkins private key onto the bastion to achieve this;
+// ProxyJump keeps the key on the Jenkins agent instead.
+
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'APP_BRANCH',   defaultValue: 'freeswitch',
+               description: 'Telephony-Service branch to build')
+        string(name: 'APP_REPO_URL', defaultValue: '',
+               description: 'Telephony-Service git URL (blank uses TELEPHONY_REPO_URL from the Jenkins environment)')
+        string(name: 'BASTION_IP',   defaultValue: '13.112.221.231',
+               description: 'Public bastion host (terraform output bastion_public_ip)')
+        string(name: 'PRIVATE_IP',   defaultValue: '10.0.1.143',
+               description: 'Private FreeSWITCH host (terraform output freeswitch_private_ip)')
+        string(name: 'EXTERNAL_IP',  defaultValue: '54.92.49.0',
+               description: 'Proxy Elastic IP that FreeSWITCH advertises (terraform output proxy_public_ip)')
+    }
+
+    environment {
+        AWS_REGION     = 'ap-northeast-1'
+        AWS_ACCOUNT_ID = '379220350808'
+        ECR_REGISTRY   = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+        // Single EC2 variant, so these are fixed rather than read from a values file.
+        LEAD_SERVICE_REPO    = 'freeswitch-lead-service-ec2'
+        EVENT_PUBLISHER_REPO = 'freeswitch-event-publisher-ec2'
+        FREESWITCH_REPO      = 'freeswitch-freeswitch-ec2'
+
+        REMOTE_DIR = '/home/ubuntu/freeswitch'
+
+        AWS_CREDENTIALS_ID = 'aws-credentials'
+        SSH_CREDENTIALS_ID = 'ssh-private-key'
+        GIT_CREDENTIALS_ID = 'github-credentials'
+    }
+
+    stages {
+        stage('Checkout infrastructure') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Checkout application') {
+            steps {
+                script {
+                    def repoUrl = params.APP_REPO_URL?.trim() ?: env.TELEPHONY_REPO_URL
+                    if (!repoUrl) {
+                        error 'No application repository URL. Set the APP_REPO_URL parameter or the TELEPHONY_REPO_URL environment variable.'
+                    }
+                    echo "Building ${params.APP_BRANCH} from ${repoUrl}"
+                    dir('app') {
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: "*/${params.APP_BRANCH}"]],
+                            userRemoteConfigs: [[url: repoUrl, credentialsId: env.GIT_CREDENTIALS_ID]]
+                        ])
+                    }
+                }
+            }
+        }
+
+        stage('Build Java artifacts') {
+            steps {
+                sh 'mvn -B clean package -DskipTests -f app/service/lead-service/pom.xml'
+                sh 'mvn -B clean package -DskipTests -f app/service/event-publisher/pom.xml'
+            }
+        }
+
+        stage('Docker build') {
+            steps {
+                sh """
+                    docker build -t ${ECR_REGISTRY}/${LEAD_SERVICE_REPO}:${BUILD_NUMBER} \
+                                 -t ${ECR_REGISTRY}/${LEAD_SERVICE_REPO}:latest      ./app/service/lead-service
+                    docker build -t ${ECR_REGISTRY}/${EVENT_PUBLISHER_REPO}:${BUILD_NUMBER} \
+                                 -t ${ECR_REGISTRY}/${EVENT_PUBLISHER_REPO}:latest   ./app/service/event-publisher
+                    docker build -t ${ECR_REGISTRY}/${FREESWITCH_REPO}:${BUILD_NUMBER} \
+                                 -t ${ECR_REGISTRY}/${FREESWITCH_REPO}:latest        ./app/freeswitch
+                """
+            }
+        }
+
+        stage('ECR push') {
+            steps {
+                withCredentials([[
+                    $class: 'AmazonWebServicesCredentialsBinding',
+                    credentialsId: env.AWS_CREDENTIALS_ID,
+                    accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                    secretKeyVariable: 'AWS_SECRET_ACCESS_KEY'
+                ]]) {
+                    sh """
+                        aws ecr get-login-password --region ${AWS_REGION} \
+                          | docker login --username AWS --password-stdin ${ECR_REGISTRY}
+
+                        for repo in ${LEAD_SERVICE_REPO} ${EVENT_PUBLISHER_REPO} ${FREESWITCH_REPO}; do
+                            docker push ${ECR_REGISTRY}/\$repo:${BUILD_NUMBER}
+                            docker push ${ECR_REGISTRY}/\$repo:latest
+                        done
+                    """
+                }
+            }
+        }
+
+        stage('Deploy to EC2') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(credentialsId: env.SSH_CREDENTIALS_ID,
+                                      keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER'),
+                    [$class: 'AmazonWebServicesCredentialsBinding',
+                     credentialsId: env.AWS_CREDENTIALS_ID,
+                     accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                     secretKeyVariable: 'AWS_SECRET_ACCESS_KEY'],
+                    string(credentialsId: 'postgres-password',       variable: 'PG_PASS'),
+                    string(credentialsId: 'pgadmin-password',        variable: 'PGA_PASS'),
+                    string(credentialsId: 'freeswitch-esl-password', variable: 'ESL_PASS')
+                ]) {
+                    sh '''
+                        set -eu
+                        SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+                        JUMP="-J ${SSH_USER}@${BASTION_IP}"
+                        TARGET="${SSH_USER}@${PRIVATE_IP}"
+
+                        remote() { ssh $SSH_OPTS $JUMP -i "$SSH_KEY" "$TARGET" "$@"; }
+
+                        echo "==> Preparing remote deployment directory..."
+                        remote "mkdir -p ${REMOTE_DIR}"
+
+                        echo "==> Copying compose file..."
+                        scp $SSH_OPTS $JUMP -i "$SSH_KEY" \
+                            deploy/compose/docker-compose.yml "${TARGET}:${REMOTE_DIR}/docker-compose.yml"
+
+                        echo "==> Writing remote environment file..."
+                        umask 077
+                        cat > .deploy.env <<EOF
+ECR_REGISTRY=${ECR_REGISTRY}
+ECR_REPOSITORY_LEAD_SERVICE=${LEAD_SERVICE_REPO}
+ECR_REPOSITORY_EVENT_PUBLISHER=${EVENT_PUBLISHER_REPO}
+ECR_REPOSITORY_FREESWITCH=${FREESWITCH_REPO}
+IMAGE_TAG=${BUILD_NUMBER}
+EXTERNAL_IP=${EXTERNAL_IP}
+POSTGRES_PASSWORD=${PG_PASS}
+PGADMIN_PASSWORD=${PGA_PASS}
+FREESWITCH_ESL_PASSWORD=${ESL_PASS}
+EOF
+                        scp $SSH_OPTS $JUMP -i "$SSH_KEY" .deploy.env "${TARGET}:${REMOTE_DIR}/.env"
+                        remote "chmod 600 ${REMOTE_DIR}/.env"
+
+                        echo "==> Logging remote Docker into ECR..."
+                        ECR_PASSWORD=$(aws ecr get-login-password --region ${AWS_REGION})
+                        remote "echo '${ECR_PASSWORD}' | docker login --username AWS --password-stdin ${ECR_REGISTRY}"
+
+                        echo "==> Pulling and recreating containers..."
+                        remote "cd ${REMOTE_DIR} && docker compose pull && docker compose up -d --remove-orphans"
+
+                        echo "==> Remote status:"
+                        remote "cd ${REMOTE_DIR} && docker compose ps"
+                    '''
+                }
+            }
+            post {
+                always {
+                    sh 'rm -f .deploy.env'
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh '''
+                for repo in "$LEAD_SERVICE_REPO" "$EVENT_PUBLISHER_REPO" "$FREESWITCH_REPO"; do
+                    docker rmi "$ECR_REGISTRY/$repo:$BUILD_NUMBER" || true
+                done
+                true
+            '''
+        }
+    }
+}

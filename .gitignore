@@ -23,3 +23,7 @@ scratch_kubeconfig
 
 # --- Built Artifacts ---
 *.tar
+
+# --- OS ---
+.DS_Store
+Thumbs.db

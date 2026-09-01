@@ -1,0 +1,26 @@
+# Multilingual IVR campaign variant (Kubernetes).
+#
+# Application source: Telephony-Service branch `freeswitch-ivr`
+# Call flow: language menu (EN/AM) -> credit menu -> accept/decline ->
+#            ESL socket, carrying ivr_lang / ivr_result channel variables.
+#
+# The `-ivr` image repositories are separate ECR repositories from the
+# missed-call ones. Previously the pipeline pushed to `-ivr` while the chart
+# pulled from the unsuffixed names, so IVR deploys ran missed-call images.
+#
+# Layer on top of values.yaml:
+#   helm upgrade --install telephony ./deploy/helm/telephony \
+#     -f ./deploy/helm/telephony/values.yaml \
+#     -f ./deploy/helm/telephony/values-ivr.yaml
+
+leadService:
+  image:
+    repository: "freeswitch-lead-service-ivr"
+
+eventPublisher:
+  image:
+    repository: "freeswitch-event-publisher-ivr"
+
+freeswitch:
+  image:
+    repository: "freeswitch-freeswitch-ivr"
