@@ -137,16 +137,21 @@ pipeline {
                     sh '''
                         set -eu
                         SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-                        JUMP="-J ${SSH_USER}@${BASTION_IP}"
+                        # ssh -J does NOT apply these options to the jump connection itself,
+                        # so a rebuilt bastion fails host-key verification before it ever
+                        # reaches the target. An explicit ProxyCommand applies them to both
+                        # hops. Keep it one argument (-o attached) so the embedded spaces
+                        # are not word-split.
+                        JUMP="-oProxyCommand=ssh $SSH_OPTS -i $SSH_KEY -W %h:%p ${SSH_USER}@${BASTION_IP}"
                         TARGET="${SSH_USER}@${PRIVATE_IP}"
 
-                        remote() { ssh $SSH_OPTS $JUMP -i "$SSH_KEY" "$TARGET" "$@"; }
+                        remote() { ssh $SSH_OPTS "$JUMP" -i "$SSH_KEY" "$TARGET" "$@"; }
 
                         echo "==> Preparing remote deployment directory..."
                         remote "mkdir -p ${REMOTE_DIR}"
 
                         echo "==> Copying compose file..."
-                        scp $SSH_OPTS $JUMP -i "$SSH_KEY" \
+                        scp $SSH_OPTS "$JUMP" -i "$SSH_KEY" \
                             deploy/compose/docker-compose.yml "${TARGET}:${REMOTE_DIR}/docker-compose.yml"
 
                         echo "==> Writing remote environment file..."
@@ -165,7 +170,7 @@ LEAD_REGISTRY_URL=${LEAD_REGISTRY_URL}
 LEAD_REGISTRY_API_KEY_HEADER=${LEAD_REGISTRY_API_KEY_HEADER:-}
 LEAD_REGISTRY_API_KEY_VALUE=${LEAD_REGISTRY_API_KEY_VALUE:-}
 EOF
-                        scp $SSH_OPTS $JUMP -i "$SSH_KEY" .deploy.env "${TARGET}:${REMOTE_DIR}/.env"
+                        scp $SSH_OPTS "$JUMP" -i "$SSH_KEY" .deploy.env "${TARGET}:${REMOTE_DIR}/.env"
                         remote "chmod 600 ${REMOTE_DIR}/.env"
 
                         echo "==> Logging remote Docker into ECR..."
