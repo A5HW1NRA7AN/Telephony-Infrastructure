@@ -23,6 +23,18 @@ pipeline {
                description: 'Private FreeSWITCH host (terraform output freeswitch_private_ip)')
         string(name: 'EXTERNAL_IP',  defaultValue: '54.92.49.0',
                description: 'Proxy Elastic IP that FreeSWITCH advertises (terraform output proxy_public_ip)')
+
+        // Where lead-service POSTs normalised leads. The path is required: the bare
+        // host returns 500, and LeadDispatchService posts this URL verbatim without
+        // appending anything. Leave it blank and every lead is parked in
+        // SKIPPED_NO_REGISTRY_URL instead of being sent.
+        string(name: 'LEAD_REGISTRY_URL',
+               defaultValue: 'http://aa21eaac375b4493ca4a6431d5a180a6-33565e963dc9b6f8.elb.us-west-1.amazonaws.com/leads/v1/initiate',
+               description: 'Lead registry endpoint, including path')
+        string(name: 'LEAD_REGISTRY_API_KEY_HEADER', defaultValue: '',
+               description: 'Optional auth header name for the lead registry. Move to a Jenkins credential if it ever holds a real secret.')
+        string(name: 'LEAD_REGISTRY_API_KEY_VALUE', defaultValue: '',
+               description: 'Optional auth header value for the lead registry')
     }
 
     environment {
@@ -149,6 +161,9 @@ EXTERNAL_IP=${EXTERNAL_IP}
 POSTGRES_PASSWORD=${PG_PASS}
 PGADMIN_PASSWORD=${PGA_PASS}
 FREESWITCH_ESL_PASSWORD=${ESL_PASS}
+LEAD_REGISTRY_URL=${LEAD_REGISTRY_URL}
+LEAD_REGISTRY_API_KEY_HEADER=${LEAD_REGISTRY_API_KEY_HEADER:-}
+LEAD_REGISTRY_API_KEY_VALUE=${LEAD_REGISTRY_API_KEY_VALUE:-}
 EOF
                         scp $SSH_OPTS $JUMP -i "$SSH_KEY" .deploy.env "${TARGET}:${REMOTE_DIR}/.env"
                         remote "chmod 600 ${REMOTE_DIR}/.env"
