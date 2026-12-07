@@ -7,7 +7,6 @@ resource "aws_instance" "gateway" {
   instance_type               = "t3.small"
   subnet_id                   = aws_subnet.gateway.id
   private_ip                  = local.gateway_ip
-  associate_public_ip_address = false
   source_dest_check           = false
   vpc_security_group_ids      = [aws_security_group.gateway.id]
   iam_instance_profile        = aws_iam_instance_profile.gateway.name

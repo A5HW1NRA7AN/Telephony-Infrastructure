@@ -1,5 +1,6 @@
 locals {
-  policy_prefix = "arn:${data.aws_partition.current.partition}:iam::aws:policy"
+  iam_name_prefix = "eks-${var.cluster_name}"
+  policy_prefix   = "arn:${data.aws_partition.current.partition}:iam::aws:policy"
   worker_policies = toset([
     "AmazonEKSWorkerNodePolicy",
     "AmazonEKS_CNI_Policy",
@@ -8,7 +9,7 @@ locals {
 }
 
 resource "aws_iam_role" "cluster" {
-  name = "${var.cluster_name}-cluster"
+  name = "${local.iam_name_prefix}-cluster"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -25,7 +26,7 @@ resource "aws_iam_role_policy_attachment" "cluster" {
 }
 
 resource "aws_iam_role" "worker" {
-  name = "${var.cluster_name}-worker"
+  name = "${local.iam_name_prefix}-worker"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -43,25 +44,36 @@ resource "aws_iam_role_policy_attachment" "worker" {
   policy_arn = "${local.policy_prefix}/${each.value}"
 }
 
-resource "aws_iam_role" "ebs" {
-  name = "${var.cluster_name}-ebs-csi"
+resource "aws_iam_openid_connect_provider" "cluster" {
+  url            = aws_eks_cluster.telephony.identity[0].oidc[0].issuer
+  client_id_list = ["sts.amazonaws.com"]
+}
+
+resource "aws_iam_role" "ebs_irsa" {
+  name = "${local.iam_name_prefix}-ebs-csi-irsa"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { Service = "pods.eks.amazonaws.com" }
-      Action    = ["sts:AssumeRole", "sts:TagSession"]
+      Principal = { Federated = aws_iam_openid_connect_provider.cluster.arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "${trimprefix(aws_iam_openid_connect_provider.cluster.url, "https://")}:aud" = "sts.amazonaws.com"
+          "${trimprefix(aws_iam_openid_connect_provider.cluster.url, "https://")}:sub" = "system:serviceaccount:kube-system:ebs-csi-controller-sa"
+        }
+      }
     }]
   })
 }
 
-resource "aws_iam_role_policy_attachment" "ebs" {
-  role       = aws_iam_role.ebs.name
+resource "aws_iam_role_policy_attachment" "ebs_irsa" {
+  role       = aws_iam_role.ebs_irsa.name
   policy_arn = "${local.policy_prefix}/service-role/AmazonEBSCSIDriverPolicy"
 }
 
 resource "aws_iam_role" "gateway" {
-  name = "${var.cluster_name}-gateway"
+  name = "${local.iam_name_prefix}-gateway"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -96,7 +108,7 @@ resource "aws_iam_role_policy" "gateway_discovery" {
 }
 
 resource "aws_iam_role" "jenkins" {
-  name = "${var.cluster_name}-deploy"
+  name = "${local.iam_name_prefix}-deploy"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
