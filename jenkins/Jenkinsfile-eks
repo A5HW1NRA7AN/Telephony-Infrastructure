@@ -12,7 +12,7 @@ pipeline {
                 deleteDir()
                 checkout scm
                 script {
-                    def appRepo = env.TELEPHONY_REPO_URL?.trim() ?: 'https://github.com/A5HW1NRA7AN/Telephony-Service.git'
+                    def appRepo = 'https://github.com/Centre-for-Open-Societal-Systems/Telephony-Service.git'
                     dir('app') {
                         checkout([
                             $class: 'GitSCM',

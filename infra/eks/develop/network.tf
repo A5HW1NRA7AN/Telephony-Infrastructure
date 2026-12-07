@@ -27,6 +27,9 @@ resource "aws_subnet" "gateway" {
   vpc_id            = aws_vpc.telephony.id
   availability_zone = var.availability_zones[0]
   cidr_block        = "10.42.0.0/24"
+
+  # The gateway receives its public address from aws_eip.gateway.
+  map_public_ip_on_launch = false
 }
 
 resource "aws_subnet" "private" {

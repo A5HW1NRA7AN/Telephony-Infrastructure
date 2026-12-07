@@ -43,7 +43,10 @@ spend.
    Record the current carrier route as the rollback target.
 2. Obtain the carrier's current signalling and media CIDRs, the operator
    and Jenkins egress CIDRs, and the IAM principal behind Jenkins's
-   `aws-credentials`. Confirm the pilot number and both downstream
+   `aws-credentials`. The five deployment IAM roles and the gateway
+   instance profile use `eks-<cluster-name>-*` names so the AWS
+   provisioning identity can use its existing EKS IAM scope.
+   Confirm the pilot number and both downstream
    test URLs. Keep destination credentials and runtime passwords in
    Jenkins credentials.
 3. Keep each populated legacy state in its existing Terraform root. Back
@@ -55,6 +58,11 @@ spend.
 From the checkout root, initialize EKS on the operator's machine. Fill
 `infra/eks/develop/terraform.tfvars` from its example using the confirmed
 values.
+
+The EBS CSI add-on uses IAM Roles for Service Accounts (IRSA). Terraform
+registers this cluster's OIDC issuer in IAM and limits the volume role to
+`kube-system/ebs-csi-controller-sa`. The provisioning identity needs OIDC
+provider creation and `iam:PassRole` on the storage role.
 
 ```bash
 umask 077
@@ -76,6 +84,7 @@ terraform -chdir=infra/eks/develop apply "$state_dir/develop.tfplan"
 terraform -chdir=infra/eks/develop output -json jenkins_environment
 aws eks update-kubeconfig --region ap-northeast-1 --name telephony-develop \
   --alias telephony-develop-eks
+kubectl --context telephony-develop-eks -n kube-system rollout status deployment/ebs-csi-controller --timeout=180s
 kubectl --context telephony-develop-eks apply -f deploy/eks/bootstrap.yaml
 ```
 
@@ -90,7 +99,9 @@ finish. Review spool growth at 80% utilization.
 ## Jenkins first run
 
 Publish the infrastructure changes on `main` before loading the Jenkins
-configuration. In the shared Jenkins repo fill the target values from
+configuration. The pilot job checks out `develop` from the Centre for
+Open Societal Systems Telephony-Service repository. In the shared Jenkins
+repo fill the target values from
 `jenkins_environment`, the new EKS runtime credential values, and both
 full test registry URLs using its `.env.example` as a template. Configure
 each optional API key header along with its credential. The paths are

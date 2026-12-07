@@ -103,23 +103,12 @@ resource "aws_eks_node_group" "worker" {
   depends_on = [aws_iam_role_policy_attachment.worker, aws_route.worker_internet, aws_route_table_association.worker]
 }
 
-resource "aws_eks_addon" "pod_identity" {
-  cluster_name = aws_eks_cluster.telephony.name
-  addon_name   = "eks-pod-identity-agent"
-
-  depends_on = [aws_eks_node_group.worker]
-}
-
 resource "aws_eks_addon" "ebs" {
-  cluster_name = aws_eks_cluster.telephony.name
-  addon_name   = "aws-ebs-csi-driver"
+  cluster_name             = aws_eks_cluster.telephony.name
+  addon_name               = "aws-ebs-csi-driver"
+  service_account_role_arn = aws_iam_role.ebs_irsa.arn
 
-  pod_identity_association {
-    role_arn        = aws_iam_role.ebs.arn
-    service_account = "ebs-csi-controller-sa"
-  }
-
-  depends_on = [aws_eks_addon.pod_identity, aws_iam_role_policy_attachment.ebs]
+  depends_on = [aws_eks_node_group.worker, aws_iam_role_policy_attachment.ebs_irsa]
 }
 
 resource "aws_ecr_repository" "application" {
