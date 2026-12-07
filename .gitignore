@@ -4,25 +4,39 @@
 *.tfstate.*
 *.tfvars
 *.tfvars.json
+*.tfplan
+*.tfplan.*
+tfplan
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
+**/.terraform.lock.hcl
+!infra/eks/develop/.terraform.lock.hcl
 
 # --- Secrets ---
 *.pem
 *.key
 .env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+kubeconfig*
+*.kubeconfig
+scratch_kubeconfig
+admin.conf
+secrets.values.yaml
 
 # --- Dynamic environment files ---
 **/env.sh
 **/hosts_k8s.yaml
-**/tfplan
-scratch_kubeconfig
-**/.terraform.lock.hcl
 
 # --- Built Artifacts ---
 *.tar
+/app/
+/release.json
+/test-results/
 
 # --- OS ---
 .DS_Store

@@ -1,0 +1,83 @@
+pipeline {
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout()
+    }
+
+    stages {
+        stage('Check out infrastructure and develop') {
+            steps {
+                deleteDir()
+                checkout scm
+                script {
+                    def appRepo = env.TELEPHONY_REPO_URL?.trim() ?: 'https://github.com/A5HW1NRA7AN/Telephony-Service.git'
+                    dir('app') {
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: 'refs/remotes/origin/develop']],
+                            userRemoteConfigs: [[
+                                url: appRepo,
+                                credentialsId: 'github-credentials',
+                                refspec: '+refs/heads/develop:refs/remotes/origin/develop'
+                            ]],
+                            extensions: [[$class: 'CloneOption', honorRefspec: true]]
+                        ])
+                    }
+                    env.CI_RUN_ID = sh(script: 'python3 -c "import uuid; print(uuid.uuid4().hex)"', returnStdout: true).trim()
+                }
+            }
+        }
+
+        stage('Test, build, and smoke-test') {
+            steps {
+                sh 'bash jenkins/eks/verify.sh'
+            }
+            post {
+                always {
+                    junit testResults: 'test-results/**/TEST-*.xml', allowEmptyResults: true
+                }
+            }
+        }
+
+        stage('Publish and deploy to EKS') {
+            steps {
+                script {
+                    def bindings = [
+                        [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-credentials'],
+                        string(credentialsId: 'telephony-eks-postgres-password', variable: 'PG_PASS'),
+                        string(credentialsId: 'telephony-eks-esl-password', variable: 'ESL_PASS'),
+                        string(credentialsId: 'telephony-eks-recording-upload-token', variable: 'UPLOAD_TOKEN')
+                    ]
+                    if (env.TELEPHONY_EKS_LEAD_REGISTRY_API_KEY_HEADER?.trim()) {
+                        bindings.add(string(credentialsId: 'telephony-eks-lead-registry-key', variable: 'LEAD_REGISTRY_API_KEY_VALUE'))
+                    }
+                    if (env.TELEPHONY_EKS_GRIEVANCE_REGISTRY_API_KEY_HEADER?.trim()) {
+                        bindings.add(string(credentialsId: 'telephony-eks-grievance-registry-key', variable: 'GRIEVANCE_REGISTRY_API_KEY_VALUE'))
+                    }
+                    withCredentials(bindings) {
+                        sh 'bash jenkins/eks/deploy.sh'
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'release.json', allowEmptyArchive: true, fingerprint: true
+                }
+            }
+        }
+    }
+
+    post {
+        cleanup {
+            sh '''
+                if [ -n "${CI_RUN_ID:-}" ]; then
+                    for service in lead-service event-publisher freeswitch; do
+                        docker image rm "telephony-ci-${CI_RUN_ID}:${service}" >/dev/null 2>&1 || true
+                    done
+                fi
+            '''
+        }
+    }
+}

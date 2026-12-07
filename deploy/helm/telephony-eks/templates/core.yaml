@@ -1,0 +1,127 @@
+{{- if eq .Values.profile "core" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: {app: telephony-postgres}
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: telephony-postgres}
+  template:
+    metadata:
+      labels: {app: telephony-postgres}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: {{ .Values.images.postgres | quote }}
+          env:
+            - name: POSTGRES_DB
+              value: lead_db
+            - name: POSTGRES_USER
+              value: lead_user
+            - name: POSTGRES_PASSWORD
+              {{- include "telephony.secret" (dict "name" .Values.runtimeSecret "key" "postgres-password") | nindent 14 }}
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, "127.0.0.1", -U, lead_user, -d, lead_db]
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          volumeMounts:
+            - name: postgres
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: postgres
+          persistentVolumeClaim:
+            claimName: telephony-postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lead-service
+spec:
+  selector: {app: telephony-lead-service}
+  ports:
+    - name: http
+      port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lead-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: telephony-lead-service}
+  template:
+    metadata:
+      labels: {app: telephony-lead-service}
+    spec:
+      automountServiceAccountToken: false
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ .Values.images.postgres | quote }}
+          command: [sh, -ec, "until pg_isready -h postgres -U lead_user -d lead_db; do sleep 2; done"]
+      containers:
+        - name: lead-service
+          image: {{ include "telephony.image" .Values.images.leadService | quote }}
+          envFrom:
+            - secretRef:
+                name: {{ required "Core requires a destinationSecret" .Values.destinationSecret | quote }}
+          env:
+            - name: DB_URL
+              value: jdbc:postgresql://postgres:5432/lead_db
+            - name: DB_USER
+              value: lead_user
+            - name: DB_PASSWORD
+              {{- include "telephony.secret" (dict "name" .Values.runtimeSecret "key" "postgres-password") | nindent 14 }}
+            - name: RECORDING_UPLOAD_TOKEN
+              {{- include "telephony.secret" (dict "name" .Values.runtimeSecret "key" "recording-upload-token") | nindent 14 }}
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+          resources:
+            {{- toYaml .Values.leadService.resources | nindent 12 }}
+          volumeMounts:
+            - name: multipart
+              mountPath: /tmp
+      volumes:
+        - name: multipart
+          emptyDir:
+            sizeLimit: 1Gi
+{{- else if ne .Values.profile "voice" }}
+{{- fail "profile must be core or voice" }}
+{{- end }}
