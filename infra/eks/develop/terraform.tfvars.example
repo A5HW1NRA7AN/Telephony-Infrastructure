@@ -1,0 +1,6 @@
+# Replace documentation addresses with the current AWS operator, Jenkins, and
+# SIP provider addresses. The carrier's signalling and media ranges can differ.
+api_access_cidrs      = ["192.0.2.10/32", "192.0.2.11/32"]
+sip_signalling_cidrs  = ["198.51.100.0/29"]
+sip_media_cidrs       = ["203.0.113.0/24"]
+jenkins_principal_arn = "arn:aws:iam::123456789012:user/jenkins"

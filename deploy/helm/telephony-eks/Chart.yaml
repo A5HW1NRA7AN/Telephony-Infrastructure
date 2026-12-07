@@ -1,0 +1,6 @@
+apiVersion: v2
+name: telephony-eks
+description: Telephony development workloads on EKS
+version: 0.1.0
+type: application
+kubeVersion: ">=1.36.0-0"

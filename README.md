@@ -1,5 +1,9 @@
 # Telephony-Infrastructure
 
+The development deployment uses Amazon EKS and builds Telephony-Service `develop`.
+See the [EKS setup and cutover runbook](docs/eks_develop.md). The EC2 and
+Kubespray sections below describe the legacy deployments.
+
 Everything needed to provision and deploy the FreeSWITCH telephony platform:
 AWS infrastructure, Kubernetes bootstrapping, the Helm chart, the EC2 Compose
 topology, and the Jenkins pipelines.

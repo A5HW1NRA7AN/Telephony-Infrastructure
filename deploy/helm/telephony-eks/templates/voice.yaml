@@ -1,0 +1,110 @@
+{{- if eq .Values.profile "voice" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: voice
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: telephony-voice}
+  template:
+    metadata:
+      labels: {app: telephony-voice}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: freeswitch
+          image: {{ include "telephony.image" .Values.images.freeswitch | quote }}
+          securityContext:
+            capabilities:
+              add: [SYS_NICE]
+          env:
+            - name: EXTERNAL_IP
+              value: {{ required "Voice requires the gateway externalIp" .Values.externalIp | quote }}
+            - name: ESL_LISTEN_IP
+              value: "127.0.0.1"
+            - name: FREESWITCH_ESL_PASSWORD
+              {{- include "telephony.secret" (dict "name" .Values.runtimeSecret "key" "esl-password") | nindent 14 }}
+            - name: RECORDING_RELAY_URL
+              value: http://lead-service:8080
+            - name: RECORDING_SPOOL_DIR
+              value: /var/lib/telephony/recordings
+            - name: RECORDING_UPLOAD_TOKEN
+              {{- include "telephony.secret" (dict "name" .Values.runtimeSecret "key" "recording-upload-token") | nindent 14 }}
+          ports:
+            - name: sip-udp
+              containerPort: 5060
+              protocol: UDP
+            - name: sip-tcp
+              containerPort: 5060
+          startupProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - fs_cli -H 127.0.0.1 -p "$FREESWITCH_ESL_PASSWORD" -x status | grep -q '^UP'
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - fs_cli -H 127.0.0.1 -p "$FREESWITCH_ESL_PASSWORD" -x 'sofia status' | awk '$1 == "external" && /RUNNING/ { ready=1 } END { exit !ready }'
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - fs_cli -H 127.0.0.1 -p "$FREESWITCH_ESL_PASSWORD" -x status | grep -q '^UP'
+          resources:
+            {{- toYaml .Values.freeswitch.resources | nindent 12 }}
+          volumeMounts:
+            - name: recordings
+              mountPath: /var/lib/telephony/recordings
+        - name: event-publisher
+          image: {{ include "telephony.image" .Values.images.eventPublisher | quote }}
+          env:
+            - name: SERVER_ADDRESS
+              value: "127.0.0.1"
+            - name: SERVER_PORT
+              value: "18082"
+            - name: FREESWITCH_ESL_HOST
+              value: "127.0.0.1"
+            - name: FREESWITCH_ESL_PORT
+              value: "8021"
+            - name: FREESWITCH_ESL_PASSWORD
+              {{- include "telephony.secret" (dict "name" .Values.runtimeSecret "key" "esl-password") | nindent 14 }}
+            - name: ESL_SPOOL_DIR
+              value: /var/lib/telephony/events
+            - name: LEAD_SERVICE_URL
+              value: http://lead-service:8080
+          startupProbe:
+            exec:
+              command: [wget, -q, -O, /dev/null, "http://127.0.0.1:18082/actuator/health/readiness"]
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            exec:
+              command: [wget, -q, -O, /dev/null, "http://127.0.0.1:18082/actuator/health/readiness"]
+          livenessProbe:
+            exec:
+              command: [wget, -q, -O, /dev/null, "http://127.0.0.1:18082/actuator/health/liveness"]
+          resources:
+            {{- toYaml .Values.eventPublisher.resources | nindent 12 }}
+          volumeMounts:
+            - name: events
+              mountPath: /var/lib/telephony/events
+      volumes:
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: telephony-recordings
+        - name: events
+          persistentVolumeClaim:
+            claimName: telephony-events
+{{- end }}
