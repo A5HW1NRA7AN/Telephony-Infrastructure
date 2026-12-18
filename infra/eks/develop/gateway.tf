@@ -35,7 +35,7 @@ resource "aws_instance" "gateway" {
     media_cidrs        = join(", ", sort(tolist(var.sip_media_cidrs)))
   })
 
-  tags = { Name = "${var.cluster_name}-gateway" }
+  tags = { Name = "${local.display_name}-gateway" }
 
   lifecycle {
     ignore_changes = [ami]
@@ -43,8 +43,15 @@ resource "aws_instance" "gateway" {
 }
 
 resource "aws_eip" "gateway" {
+  count = var.allocate_gateway_eip ? 1 : 0
+
   domain   = "vpc"
   instance = aws_instance.gateway.id
 
   depends_on = [aws_internet_gateway.telephony]
+}
+
+moved {
+  from = aws_eip.gateway
+  to   = aws_eip.gateway[0]
 }

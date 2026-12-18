@@ -1,0 +1,33 @@
+# Copy to a private tfvars file and replace the example account and operator
+# CIDRs with the current AWS and Jenkins values.
+aws_region           = "ap-south-1"
+cluster_name         = "telephony-develop-mumbai"
+vpc_name             = "telephony-develop"
+display_name         = "telephony-develop"
+availability_zones   = ["ap-south-1a", "ap-south-1b"]
+allocate_gateway_eip = false
+
+api_access_cidrs      = ["192.0.2.10/32", "192.0.2.11/32"]
+jenkins_principal_arn = "arn:aws:iam::123456789012:user/jenkins"
+
+# Plivo Zentrunk signalling may arrive from any published region. These
+# addresses are allowed on TCP/UDP 5060 on the gateway and worker.
+sip_signalling_cidrs = [
+  "13.52.9.0/25",
+  "216.120.187.128/26",
+  "18.214.109.128/25",
+  "18.215.142.0/26",
+  "204.89.148.128/26",
+  "3.120.121.128/26",
+  "18.228.70.64/26",
+  "54.233.191.0/27",
+  "13.238.202.192/26",
+  "18.136.1.128/26",
+  "204.89.149.128/27",
+  "15.207.90.192/31",
+  "204.89.151.128/27",
+  "204.89.151.160/27",
+]
+
+# Keep inbound RTP on UDP 16384–32768 restricted to the India media ranges.
+sip_media_cidrs = ["15.207.90.192/31", "204.89.151.128/27", "204.89.151.160/27"]
