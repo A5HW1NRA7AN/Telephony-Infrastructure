@@ -34,6 +34,8 @@ spec:
               value: http://lead-service:8080
             - name: RECORDING_SPOOL_DIR
               value: /var/lib/telephony/recordings
+            - name: CREDIT_RECORDING_ENABLED
+              value: {{ .Values.freeswitch.creditRecordingEnabled | quote }}
             - name: RECORDING_UPLOAD_TOKEN
               {{- include "telephony.secret" (dict "name" .Values.runtimeSecret "key" "recording-upload-token") | nindent 14 }}
           ports:
