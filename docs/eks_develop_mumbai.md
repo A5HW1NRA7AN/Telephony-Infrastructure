@@ -122,26 +122,45 @@ kubectl --kubeconfig "$state_dir/kubeconfig" --context telephony-develop-mumbai 
 
 ## View logs and submission records
 
+From the repository root, use the log script to follow the three application
+services together or select an individual service. Ctrl+C stops the stream.
+
 ```bash
-export KUBECONFIG="$state_dir/kubeconfig"
-kubectl --context telephony-develop-mumbai -n telephony logs deployment/voice -c freeswitch -f
-kubectl --context telephony-develop-mumbai -n telephony logs deployment/voice -c event-publisher -f
-kubectl --context telephony-develop-mumbai -n telephony logs deployment/lead-service -c lead-service -f
+./deploy/eks/logs.sh
+./deploy/eks/logs.sh freeswitch
+./deploy/eks/logs.sh event-publisher
+./deploy/eks/logs.sh lead-service
+./deploy/eks/logs.sh postgres --since=30m --tail=-1 --follow=false
 ```
 
 Use the call ID across the service logs and the PostgreSQL `call_event_log`
 and `telephony_call_lead_ingest_log` tables to trace a submission.
 
-For local pgAdmin access, keep a localhost-only port-forward running:
+For local pgAdmin access, run the tunnel script from a separate terminal. It
+opens pgAdmin on macOS and binds the tunnel to localhost. Keep the terminal
+open while using pgAdmin. Ctrl+C closes the tunnel.
 
 ```bash
-kubectl --context telephony-develop-mumbai -n telephony port-forward \
-  --address 127.0.0.1 svc/postgres 15432:5432
+./deploy/eks/pgadmin.sh
 ```
+
+Use `./deploy/eks/pgadmin.sh --no-open` to run only the tunnel. Both scripts use
+the Mumbai private state directory by default. Set `TELEPHONY_STATE_DIR` for a
+different directory containing the Mumbai kubeconfig.
 
 Connect to `127.0.0.1:15432`, database `lead_db`, username `lead_user`, with
 the existing `postgres-password` key in the `telephony-runtime` Kubernetes
-Secret. Grievance submissions use the same database. The following query
+Secret. If pgAdmin prompts for the password, copy it to the macOS clipboard
+from another terminal as needed.
+
+```bash
+state_dir="${TELEPHONY_STATE_DIR:-$HOME/.local/state/telephony-infrastructure/eks-develop-mumbai}"
+kubectl --kubeconfig "$state_dir/kubeconfig" --context telephony-develop-mumbai \
+  -n telephony get secret telephony-runtime \
+  -o jsonpath='{.data.postgres-password}' | base64 -D | pbcopy
+```
+
+Grievance submissions use the same database. The following query
 shows delivery status and recording receipt details:
 
 ```sql
