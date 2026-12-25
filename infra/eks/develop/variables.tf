@@ -13,9 +13,27 @@ variable "cluster_name" {
   }
 }
 
+variable "display_name" {
+  description = "Prefix for editable AWS display tags."
+  type        = string
+  default     = null
+}
+
+variable "vpc_name" {
+  description = "Name tag for the development VPC."
+  type        = string
+  default     = null
+}
+
 variable "kubernetes_version" {
   type    = string
   default = "1.36"
+}
+
+variable "allocate_gateway_eip" {
+  description = "Allocate an Elastic IP for the gateway. Otherwise use the public IPv4 address assigned at launch."
+  type        = bool
+  default     = true
 }
 
 variable "availability_zones" {

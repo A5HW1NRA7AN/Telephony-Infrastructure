@@ -5,7 +5,9 @@ Telephony-Infrastructure `main` owns the deployment. The manual
 Telephony-Service `main` branch contains documentation, `freeswitch` is the
 legacy runtime, and `staging` is reserved for a future deployment.
 
-## Topology and budget
+For the Mumbai Plivo development pilot, use the [Mumbai deployment runbook](eks_develop_mumbai.md).
+
+## Original Tokyo topology and budget
 
 EKS runs one private `t3.xlarge` worker in Tokyo. The `t3.small` gateway is
 in the same Availability Zone and owns the new stack's only Elastic IP. It

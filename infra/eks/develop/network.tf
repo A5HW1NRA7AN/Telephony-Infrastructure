@@ -17,6 +17,8 @@ resource "aws_vpc" "telephony" {
   cidr_block           = local.vpc_cidr
   enable_dns_support   = true
   enable_dns_hostnames = true
+
+  tags = var.vpc_name == null ? {} : { Name = var.vpc_name }
 }
 
 resource "aws_internet_gateway" "telephony" {
@@ -28,8 +30,7 @@ resource "aws_subnet" "gateway" {
   availability_zone = var.availability_zones[0]
   cidr_block        = "10.42.0.0/24"
 
-  # The gateway receives its public address from aws_eip.gateway.
-  map_public_ip_on_launch = false
+  map_public_ip_on_launch = !var.allocate_gateway_eip
 }
 
 resource "aws_subnet" "private" {
@@ -39,7 +40,7 @@ resource "aws_subnet" "private" {
   availability_zone = var.availability_zones[each.value.index]
   cidr_block        = each.value.cidr
 
-  tags = { Name = "${var.cluster_name}-${each.key}" }
+  tags = { Name = "${local.display_name}-${each.key}" }
 }
 
 resource "aws_route_table" "gateway" {

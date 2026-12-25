@@ -11,11 +11,15 @@ terraform {
   backend "local" {}
 }
 
+locals {
+  display_name = coalesce(var.display_name, var.cluster_name)
+}
+
 provider "aws" {
   region = var.aws_region
 
   default_tags {
-    tags = { Project = var.cluster_name, Environment = "development" }
+    tags = { Project = local.display_name, Environment = "development" }
   }
 }
 
@@ -70,7 +74,7 @@ resource "aws_launch_template" "worker" {
 
   tag_specifications {
     resource_type = "instance"
-    tags          = { Name = "${var.cluster_name}-worker", TelephonyWorker = var.cluster_name }
+    tags          = { Name = "${local.display_name}-worker", TelephonyWorker = var.cluster_name }
   }
 }
 
@@ -131,7 +135,7 @@ output "jenkins_environment" {
     TELEPHONY_EKS_ACCOUNT_ID = data.aws_caller_identity.current.account_id
     TELEPHONY_EKS_CLUSTER    = aws_eks_cluster.telephony.name
     TELEPHONY_EKS_ROLE_ARN   = aws_iam_role.jenkins.arn
-    TELEPHONY_EKS_PUBLIC_IP  = aws_eip.gateway.public_ip
+    TELEPHONY_EKS_PUBLIC_IP  = var.allocate_gateway_eip ? aws_eip.gateway[0].public_ip : aws_instance.gateway.public_ip
   }
 }
 
